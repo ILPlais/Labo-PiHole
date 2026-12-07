@@ -35,9 +35,55 @@ BOX_CLIENT = ENV.fetch("LABO_BOX_CLIENT", BOX_CLIENT_DEFAUT)
 # Port de l'hôte donnant accès à l'interface web de Pi-hole.
 PORT_WEB_HOTE = 8081
 
+# Groupe de VirtualBox où ranger les machines et leurs masters.
+GROUPE_VIRTUALBOX = "/Tests/RaspberryPi/Pi-Hole"
+
+# Range le master d'une machine dans le groupe de VirtualBox.
+#
+# Ne fait rien si la machine est allumée : elle utilise le disque du master, que
+# VirtualBox déplace en même temps. Un échec n'est pas bloquant.
+#
+# Args:
+#   machine: Machine Vagrant dont le master est à ranger.
+def ranger_master(machine)
+	return unless %i[not_created poweroff aborted].include?(machine.state.id)
+	return unless machine.box
+
+	# Vagrant note ici l'identifiant du master, une fois celui-ci créé.
+	fichier = machine.box.directory.join("master_id")
+	return unless fichier.file?
+
+	master = fichier.read.chomp
+	virtualbox = machine.provider.driver
+	return unless virtualbox.vm_exists?(master)
+
+	infos = virtualbox.execute_command(["showvminfo", master, "--machinereadable"])
+	return if infos.include?(%(groups="#{GROUPE_VIRTUALBOX}"))
+
+	virtualbox.execute_command(["modifyvm", master, "--groups", GROUPE_VIRTUALBOX])
+	machine.ui.success("📁 Master rangé dans le groupe #{GROUPE_VIRTUALBOX}.")
+rescue Vagrant::Errors::VagrantError => erreur
+	machine.ui.warn("⚠️ Master non déplacé : #{erreur.message}")
+end
+
 Vagrant.configure("2") do |config|
 	# Les images déjà téléchargées restent utilisables sans registre en ligne.
 	config.vm.box_check_update = false
+
+	# Range les deux machines dans un même groupe de VirtualBox.
+	config.vm.provider "virtualbox" do |vb|
+		vb.customize ["modifyvm", :id, "--groups", GROUPE_VIRTUALBOX]
+	end
+
+	# Fait de même pour leurs masters, que Vagrant ne configure pas lui-même.
+	config.trigger.before :up do |declencheur|
+		declencheur.name = "📁 Groupe VirtualBox"
+		declencheur.ruby { |_env, machine| ranger_master(machine) }
+	end
+	config.trigger.after :halt do |declencheur|
+		declencheur.name = "📁 Groupe VirtualBox"
+		declencheur.ruby { |_env, machine| ranger_master(machine) }
+	end
 
 	# ------------------------------------------------------------------
 	# 🥧 Machine Pi-hole (déclarée en premier : le DHCP doit précéder Windows)
