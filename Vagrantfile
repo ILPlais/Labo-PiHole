@@ -1,0 +1,163 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby noexpandtab :
+#
+# Labo Pi-hole : deux machines VirtualBox sur un réseau isolé.
+#
+#	Internet --- [NAT] pihole [réseau interne] --- client (Windows LTSC)
+#
+# - pihole : Debian 13 configurée comme Raspberry Pi OS Lite, dimensionnée comme
+#   un Pi Zero 2 W. Passerelle, DHCP, DNS.
+# - client : Windows 10 LTSC, en français et en BÉPO. Tout son trafic passe par pihole.
+#
+# Hôte prévu : Fedora (voir scripts/preparer-fedora.sh).
+
+require "yaml"
+require_relative "vagrant/emojis_winrm"
+
+# Les adresses sont définies une seule fois : dans l'inventaire Ansible.
+INVENTAIRE = YAML.load_file(File.join(__dir__, "ansible", "inventories", "labo.yml"))
+VARIABLES_PIHOLE = INVENTAIRE["all"]["hosts"]["pihole"]
+IP_PIHOLE = VARIABLES_PIHOLE["pihole_ip"]
+
+# VirtualBox est imposé : l'image Windows LTSC n'existe pas pour libvirt/KVM.
+ENV["VAGRANT_DEFAULT_PROVIDER"] = "virtualbox"
+
+# Réseau interne VirtualBox : invisible depuis l'hôte et depuis la box.
+# Le DHCP de Pi-hole ne peut donc pas perturber le vrai réseau.
+RESEAU_INTERNE = "labo-pihole"
+
+# Images de base. Les variables d'environnement permettent d'en changer
+# sans modifier ce fichier.
+BOX_PIHOLE = ENV.fetch("LABO_BOX_PIHOLE", "bento/debian-13")
+BOX_CLIENT_DEFAUT = "gusztavvargadr/windows-10-21h2-enterprise-ltsc"
+BOX_CLIENT = ENV.fetch("LABO_BOX_CLIENT", BOX_CLIENT_DEFAUT)
+
+# Port de l'hôte donnant accès à l'interface web de Pi-hole.
+PORT_WEB_HOTE = 8081
+
+Vagrant.configure("2") do |config|
+	# Les images déjà téléchargées restent utilisables sans registre en ligne.
+	config.vm.box_check_update = false
+
+	# ------------------------------------------------------------------
+	# 🥧 Machine Pi-hole (déclarée en premier : le DHCP doit précéder Windows)
+	# ------------------------------------------------------------------
+	config.vm.define "pihole", primary: true do |pihole|
+		pihole.vm.box = BOX_PIHOLE
+		pihole.vm.hostname = "pihole"
+
+		# La carte n°1 (NAT, côté Internet) est ajoutée par Vagrant.
+		# Carte n°2 : côté réseau local filtré. Son adresse est fixée par Ansible
+		# avec NetworkManager, exactement comme sur le vrai Pi.
+		pihole.vm.network "private_network",
+			ip: IP_PIHOLE,
+			virtualbox__intnet: RESEAU_INTERNE,
+			auto_config: false
+
+		# Interface web, accessible uniquement depuis l'hôte.
+		pihole.vm.network "forwarded_port",
+			guest: 80,
+			host: PORT_WEB_HOTE,
+			host_ip: "127.0.0.1",
+			auto_correct: true
+
+		# Ansible passe par SSH : le partage de dossiers est inutile.
+		pihole.vm.synced_folder ".", "/vagrant", disabled: true
+
+		pihole.vm.provider "virtualbox" do |vb|
+			vb.name = "labo-pihole-serveur"
+			vb.memory = 512  # Comme le Pi Zero 2 W.
+			vb.cpus = 2
+			vb.linked_clone = true
+
+			# Sans ces options, une machine à deux processeurs peut démarrer
+			# trop lentement pour Vagrant sur un hôte Fedora.
+			vb.customize ["modifyvm", :id, "--ioapic", "on"]
+			vb.customize ["modifyvm", :id, "--paravirtprovider", "kvm"]
+		end
+
+		# Seul Python est nécessaire dans la machine, comme sur le futur Pi.
+		pihole.vm.provision "python", type: "shell", inline: <<~SHELL
+			set -o errexit
+			export DEBIAN_FRONTEND=noninteractive
+			if ! command -v python3 > /dev/null; then
+				echo "📦 Installation de Python..."
+				apt-get update --quiet
+				apt-get install --yes --quiet --no-install-recommends python3 python3-apt
+			fi
+			echo "🐍 Python est prêt."
+		SHELL
+
+		# Ansible s'exécute sur Fedora et pilote la machine par SSH.
+		# Étape propre au labo : imiter Raspberry Pi OS Lite.
+		pihole.vm.provision "raspberry-pi-os", type: "ansible" do |ansible|
+			ansible.compatibility_mode = "2.0"
+			ansible.playbook = "ansible/simuler-raspberry-pi-os.yml"
+		end
+
+		# Étape commune au labo et au vrai Pi : installer Pi-hole.
+		pihole.vm.provision "ansible", type: "ansible" do |ansible|
+			ansible.compatibility_mode = "2.0"
+			ansible.playbook = "ansible/playbook.yml"
+			ansible.extra_vars = VARIABLES_PIHOLE
+		end
+	end
+
+	# ------------------------------------------------------------------
+	# 🪟 Machine cliente Windows LTSC
+	# ------------------------------------------------------------------
+	config.vm.define "client" do |client|
+		client.vm.box = BOX_CLIENT
+		if BOX_CLIENT == BOX_CLIENT_DEFAUT
+			client.vm.box_version = "2509.0.0"
+			client.vm.box_server_url = "https://registry.vagrant.gusztavvargadr.me"
+		end
+
+		client.vm.guest = :windows
+		client.vm.communicator = "winrm"
+		client.vm.hostname = "client-ltsc"
+		client.vm.boot_timeout = 1200
+
+		# Le partage de dossiers est inutile ici.
+		client.vm.synced_folder ".", "/vagrant", disabled: true
+
+		# Carte n°2 : adresse attribuée par le DHCP de Pi-hole.
+		client.vm.network "private_network",
+			type: "dhcp",
+			virtualbox__intnet: RESEAU_INTERNE,
+			auto_config: false
+
+		client.vm.provider "virtualbox" do |vb|
+			vb.name = "labo-pihole-client"
+			vb.gui = true
+			vb.memory = 4096
+			vb.cpus = 2
+			vb.linked_clone = true
+		end
+
+		client.vm.provision "reseau",
+			type: "shell",
+			path: "scripts/Configurer-Client.ps1",
+			args: "-Passerelle #{IP_PIHOLE}"
+
+		# Après le réseau : le module de langue est téléchargé.
+		client.vm.provision "francais",
+			type: "shell",
+			path: "scripts/Franciser-Client.ps1",
+			reboot: true
+
+		# Lancé à la demande :
+		#	vagrant provision client --provision-with test
+		client.vm.provision "test",
+			type: "shell",
+			run: "never",
+			path: "scripts/Tester-Labo.ps1",
+			args: "-Passerelle #{IP_PIHOLE}"
+
+		client.vm.post_up_message = <<~MESSAGE
+			🎉 Labo prêt !
+			🥧 Pi-hole : http://127.0.0.1:#{PORT_WEB_HOTE}/admin
+			🧪 Tests   : vagrant provision client --provision-with test
+		MESSAGE
+	end
+end

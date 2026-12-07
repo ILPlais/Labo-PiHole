@@ -1,0 +1,60 @@
+#!/usr/sbin/nft --file
+# {{ ansible_managed }}
+#
+# Pare-feu de la passerelle Pi-hole.
+
+flush ruleset
+
+define WAN = "{{ ansible_facts['default_ipv4']['interface'] }}"
+define LAN = "{{ pihole_interface_lan }}"
+
+table inet filtrage {
+	# Trafic destiné à la passerelle elle-même.
+	chain entree {
+		type filter hook input priority filter; policy drop;
+
+		ct state established,related accept
+		ct state invalid drop
+		iifname "lo" accept
+		meta l4proto { icmp, ipv6-icmp } accept
+
+		# Côté réseau local : DNS, DHCP, SSH et interface web.
+		iifname $LAN udp dport { 53, 67 } accept
+		iifname $LAN tcp dport { 22, 53, 80, 443 } accept
+
+		# Côté NAT : Vagrant (SSH), interface web et réponses DHCP.
+		# Le DNS n'y est volontairement pas ouvert.
+		iifname $WAN tcp dport { 22, 80 } accept
+		iifname $WAN udp sport 67 udp dport 68 accept
+	}
+
+	# Trafic traversant la passerelle.
+	chain transit {
+		type filter hook forward priority filter; policy drop;
+
+		ct state established,related accept
+		ct state invalid drop
+
+		# DNS chiffré (DoT, DoQ) : bloqué, car il contournerait Pi-hole.
+		iifname $LAN meta l4proto { tcp, udp } th dport 853 reject
+
+		iifname $LAN oifname $WAN accept
+	}
+}
+
+table ip nat {
+	# Un client qui impose son propre DNS (8.8.8.8...) est ramené à Pi-hole.
+	chain redirection {
+		type nat hook prerouting priority dstnat;
+
+		iifname $LAN ip daddr != {{ pihole_ip }} udp dport 53 redirect
+		iifname $LAN ip daddr != {{ pihole_ip }} tcp dport 53 redirect
+	}
+
+	# Partage de la connexion Internet.
+	chain sortie {
+		type nat hook postrouting priority srcnat;
+
+		oifname $WAN masquerade
+	}
+}

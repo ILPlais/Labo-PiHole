@@ -1,0 +1,37 @@
+---
+# Réglages communs au labo et au Pi Zero 2 W.
+
+# Taille du réseau local : /24, soit 255.255.255.0.
+pihole_prefixe: 24
+
+# Serveurs DNS interrogés par Pi-hole (ici DNS4EU avec blocage des publicités).
+pihole_dns_amont:
+  - "86.54.11.13"
+  - "86.54.11.213"
+  - "2a13:1001::86:54:11:13"
+  - "2a13:1001::86:54:11:213"
+
+# Durée des baux DHCP : courte, pour que les changements se voient vite.
+pihole_dhcp_bail: "1h"
+
+pihole_installateur: "https://install.pi-hole.net"
+
+# Réglages appliqués avec « pihole-FTL --config ».
+# dhcp.active reste en dernier : la plage doit être définie avant.
+pihole_reglages:
+  - cle: "dns.upstreams"
+    valeur: "{{ pihole_dns_amont }}"
+  - cle: "dns.interface"
+    valeur: "{{ pihole_interface_lan }}"
+  - cle: "dns.listeningMode"
+    valeur: "LOCAL"
+  - cle: "dhcp.start"
+    valeur: "{{ pihole_dhcp_debut }}"
+  - cle: "dhcp.end"
+    valeur: "{{ pihole_dhcp_fin }}"
+  - cle: "dhcp.router"
+    valeur: "{{ pihole_routeur }}"
+  - cle: "dhcp.leaseTime"
+    valeur: "{{ pihole_dhcp_bail }}"
+  - cle: "dhcp.active"
+    valeur: true

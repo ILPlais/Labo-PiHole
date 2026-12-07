@@ -1,0 +1,291 @@
+---
+# Installe Pi-hole (DNS et DHCP) et, si demandé, la passerelle réseau.
+# Cible : Raspberry Pi OS Lite (Trixie), ou la machine du labo qui le simule.
+#
+# Variables attendues dans l'inventaire :
+#   passerelle_active    : true si la machine doit router le trafic.
+#   pihole_ip            : adresse fixe de la machine sur le réseau local.
+#   pihole_routeur       : passerelle annoncée aux clients par le DHCP.
+#   pihole_dhcp_debut    : première adresse distribuée.
+#   pihole_dhcp_fin      : dernière adresse distribuée.
+#   pihole_mot_de_passe  : mot de passe de l'interface web.
+- name: "🥧 Installer Pi-hole"
+  hosts: pihole
+  become: true
+
+  tasks:
+    # ----------------------------------------------------------------
+    # Vérifications
+    # ----------------------------------------------------------------
+    # En mode passerelle, la carte par défaut mène à Internet : le réseau
+    # local est sur l'autre. Sinon, il n'y a qu'une seule carte.
+    - name: "🔎 Repérer l'interface du réseau local"
+      ansible.builtin.set_fact:
+        pihole_interface_lan: >-
+          {{ (ansible_facts['interfaces'] | select('match', '^(eth|en)')
+          | difference([ansible_facts['default_ipv4']['interface']]) | first | default(''))
+          if passerelle_active | bool
+          else ansible_facts['default_ipv4']['interface'] }}
+
+    - name: "🔎 Vérifier les paramètres"
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] == 'Debian'
+          - pihole_interface_lan | length > 0
+          - pihole_mot_de_passe | default('') | length > 0
+        fail_msg: "❌ Système non prévu, interface réseau introuvable ou mot de passe non défini."
+        success_msg: "✅ Paramètres valides (interface {{ pihole_interface_lan }})."
+
+    # ----------------------------------------------------------------
+    # Raspberry Pi OS : cloud-init ne sert qu'au premier démarrage
+    # ----------------------------------------------------------------
+    - name: "🔎 Chercher cloud-init"
+      ansible.builtin.stat:
+        path: /etc/cloud
+      register: pihole_cloud_init
+
+    - name: "⚡ Désactiver cloud-init (démarrage plus rapide)"
+      ansible.builtin.copy:
+        dest: /etc/cloud/cloud-init.disabled
+        content: ""
+        mode: "0644"
+      when: pihole_cloud_init.stat.exists
+
+    # ----------------------------------------------------------------
+    # Adresse fixe, avec NetworkManager
+    # ----------------------------------------------------------------
+    - name: "🔎 Lire la connexion de l'interface"
+      ansible.builtin.command:
+        argv:
+          - nmcli
+          - --escape
+          - "no"
+          - --get-values
+          - GENERAL.CONNECTION
+          - device
+          - show
+          - "{{ pihole_interface_lan }}"
+      register: pihole_connexion_lue
+      changed_when: false
+
+    - name: "📝 Retenir le nom de la connexion"
+      ansible.builtin.set_fact:
+        pihole_connexion: "{{ pihole_connexion_lue.stdout | trim | default('pihole-lan', true) }}"
+
+    - name: "➕ Créer la connexion si l'interface n'en a pas"
+      ansible.builtin.command:
+        argv:
+          - nmcli
+          - connection
+          - add
+          - type
+          - ethernet
+          - con-name
+          - "{{ pihole_connexion }}"
+          - ifname
+          - "{{ pihole_interface_lan }}"
+          - ipv4.method
+          - disabled
+      when: pihole_connexion_lue.stdout | trim | length == 0
+      changed_when: true
+
+    - name: "🔎 Lire l'adresse actuelle"
+      ansible.builtin.command:
+        argv:
+          - nmcli
+          - --get-values
+          - ipv4.method,ipv4.addresses
+          - connection
+          - show
+          - "{{ pihole_connexion }}"
+      register: pihole_adresse_lue
+      changed_when: false
+
+    - name: "📌 Fixer l'adresse {{ pihole_ip }}"
+      when: pihole_adresse_lue.stdout_lines != ['manual', pihole_ip ~ '/' ~ pihole_prefixe]
+      block:
+        - name: "📌 Enregistrer l'adresse fixe"
+          ansible.builtin.command:
+            argv: >-
+              {{ ['nmcli', 'connection', 'modify', pihole_connexion,
+              'ipv4.addresses', pihole_ip ~ '/' ~ pihole_prefixe,
+              'ipv4.method', 'manual']
+              + (['ipv4.never-default', 'yes'] if passerelle_active | bool
+              else ['ipv4.gateway', pihole_routeur, 'ipv4.dns', pihole_dns_amont | join(',')]) }}
+          changed_when: true
+
+        # En arrière-plan : sur le vrai Pi, la session SSH est coupée ici.
+        - name: "🔌 Appliquer l'adresse fixe"
+          ansible.builtin.command:
+            argv: ["nmcli", "connection", "up", "{{ pihole_connexion }}"]
+          async: 60
+          poll: 0
+          changed_when: true
+
+        - name: "⏳ Laisser le réseau redémarrer"
+          ansible.builtin.pause:
+            seconds: 10
+
+    - name: "🔌 Rouvrir la connexion SSH"
+      ansible.builtin.meta: reset_connection
+
+    - name: "⏳ Attendre le retour de la machine"
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+
+    - name: "🔎 Relire l'état du réseau"
+      ansible.builtin.setup:
+        gather_subset: ["network"]
+
+    - name: "🔎 Vérifier l'adresse fixe"
+      ansible.builtin.assert:
+        that: pihole_ip in ansible_facts['all_ipv4_addresses']
+        fail_msg: "❌ L'adresse {{ pihole_ip }} n'a pas été prise en compte."
+        success_msg: "✅ Adresse {{ pihole_ip }} active."
+
+    # ----------------------------------------------------------------
+    # Installation de Pi-hole
+    # ----------------------------------------------------------------
+    - name: "📁 Créer le dossier de configuration"
+      ansible.builtin.file:
+        path: /etc/pihole
+        state: directory
+        mode: "0755"
+
+    # Sans ce fichier, l'installateur affiche ses boîtes de dialogue,
+    # même avec l'option --unattended.
+    - name: "📄 Préparer l'installation sans dialogue"
+      ansible.builtin.copy:
+        dest: /etc/pihole/pihole.toml
+        content: ""
+        force: false
+        mode: "0644"
+
+    - name: "⬇️ Télécharger l'installateur"
+      ansible.builtin.get_url:
+        url: "{{ pihole_installateur }}"
+        dest: /root/installer-pihole.sh
+        mode: "0700"
+
+    - name: "📦 Installer Pi-hole (quelques minutes)"
+      ansible.builtin.command:
+        cmd: bash /root/installer-pihole.sh --unattended
+        creates: /usr/local/bin/pihole
+
+    - name: "🚀 Activer le service"
+      ansible.builtin.systemd_service:
+        name: pihole-FTL
+        enabled: true
+        state: started
+
+    # ----------------------------------------------------------------
+    # Configuration de Pi-hole
+    # ----------------------------------------------------------------
+    - name: "🔎 Lire les réglages actuels"
+      ansible.builtin.command:
+        argv: ["pihole-FTL", "--config", "{{ item.cle }}"]
+      loop: "{{ pihole_reglages }}"
+      loop_control:
+        label: "{{ item.cle }}"
+      register: pihole_reglages_actuels
+      changed_when: false
+
+    # La comparaison ignore crochets, guillemets et espaces : Pi-hole
+    # n'affiche pas les listes dans le format où il les reçoit.
+    - name: "⚙️ Appliquer les réglages modifiés"
+      ansible.builtin.command:
+        argv:
+          - pihole-FTL
+          - --config
+          - "{{ item.item.cle }}"
+          - "{{ item.item.valeur if item.item.valeur is string else (item.item.valeur | to_json) }}"
+      loop: "{{ pihole_reglages_actuels.results }}"
+      loop_control:
+        label: "{{ item.item.cle }}"
+      when: >-
+        (item.stdout | regex_replace('[^a-zA-Z0-9.,:-]', ''))
+        != ((item.item.valeur if item.item.valeur is string else (item.item.valeur | to_json))
+        | regex_replace('[^a-zA-Z0-9.,:-]', ''))
+      changed_when: true
+      notify: "Redémarrer Pi-hole"
+
+    - name: "🔎 Vérifier si un mot de passe existe"
+      ansible.builtin.command:
+        argv: ["pihole-FTL", "--config", "webserver.api.pwhash"]
+      register: pihole_hash
+      changed_when: false
+      no_log: true
+
+    - name: "🔑 Définir le mot de passe de l'interface web"
+      ansible.builtin.command:
+        argv: ["pihole", "setpassword", "{{ pihole_mot_de_passe }}"]
+      when: pihole_hash.stdout | trim | length == 0
+      changed_when: true
+      no_log: true
+
+    # ----------------------------------------------------------------
+    # Passerelle (labo uniquement)
+    # ----------------------------------------------------------------
+    - name: "🌐 Configurer la passerelle"
+      when: passerelle_active | bool
+      block:
+        - name: "📦 Installer nftables"
+          ansible.builtin.apt:
+            name: nftables
+            state: present
+
+        - name: "🔀 Autoriser le routage IPv4"
+          ansible.builtin.copy:
+            dest: /etc/sysctl.d/90-passerelle.conf
+            content: |
+              # Géré par Ansible.
+              net.ipv4.ip_forward = 1
+            mode: "0644"
+          notify: "Recharger sysctl"
+
+        - name: "🧱 Installer le pare-feu"
+          ansible.builtin.template:
+            src: nftables.conf.j2
+            dest: /etc/nftables.conf
+            mode: "0755"
+            validate: nft --check --file %s
+          notify: "Recharger nftables"
+
+        - name: "🚀 Activer le pare-feu au démarrage"
+          ansible.builtin.systemd_service:
+            name: nftables
+            enabled: true
+
+    # ----------------------------------------------------------------
+    # Contrôle final
+    # ----------------------------------------------------------------
+    - name: "🔄 Appliquer les changements en attente"
+      ansible.builtin.meta: flush_handlers
+
+    - name: "⏳ Attendre le serveur DNS"
+      ansible.builtin.wait_for:
+        host: "{{ pihole_ip }}"
+        port: 53
+        timeout: 60
+
+    - name: "🎉 Résumé"
+      ansible.builtin.debug:
+        msg: >-
+          ✅ Pi-hole répond sur {{ pihole_ip }} ({{ pihole_interface_lan }}).
+          DHCP : {{ pihole_dhcp_debut }} à {{ pihole_dhcp_fin }}.
+
+  handlers:
+    - name: "Redémarrer Pi-hole"
+      ansible.builtin.systemd_service:
+        name: pihole-FTL
+        state: restarted
+
+    - name: "Recharger sysctl"
+      ansible.builtin.command:
+        cmd: sysctl --load=/etc/sysctl.d/90-passerelle.conf
+      changed_when: true
+
+    - name: "Recharger nftables"
+      ansible.builtin.systemd_service:
+        name: nftables
+        state: restarted

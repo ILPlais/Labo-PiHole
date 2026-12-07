@@ -1,0 +1,23 @@
+---
+# Inventaire du Pi Zero 2 W sous Raspberry Pi OS Lite.
+# Les adresses sont à adapter à ton réseau.
+#
+# ⚠️ Désactive le DHCP de la box juste avant de lancer le playbook.
+all:
+  hosts:
+    pihole:
+      # Le nom .local reste valable quand le playbook change l'adresse.
+      ansible_host: "pihole.local"
+      ansible_user: "ilp"
+
+      # Le Pi n'a qu'une carte réseau : la box reste la passerelle.
+      passerelle_active: false
+
+      # Adresse fixe du Pi : hors de la plage distribuée par le DHCP.
+      pihole_ip: "192.168.1.2"
+
+      # Adresse de la box.
+      pihole_routeur: "192.168.1.1"
+
+      pihole_dhcp_debut: "192.168.1.100"
+      pihole_dhcp_fin: "192.168.1.200"

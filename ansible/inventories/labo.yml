@@ -1,0 +1,17 @@
+---
+# Variables du labo VirtualBox, lues par le Vagrantfile.
+# Vagrant fournit lui-même à Ansible les paramètres de connexion SSH.
+# YAML interdit les tabulations pour l'indentation, d'où les espaces.
+all:
+  hosts:
+    pihole:
+      # La machine route aussi le trafic du réseau vers Internet.
+      passerelle_active: true
+
+      pihole_ip: "192.168.50.254"
+      pihole_routeur: "192.168.50.254"
+      pihole_dhcp_debut: "192.168.50.100"
+      pihole_dhcp_fin: "192.168.50.200"
+
+      # Mot de passe de l'interface web, pour le labo uniquement.
+      pihole_mot_de_passe: "labo-pihole"

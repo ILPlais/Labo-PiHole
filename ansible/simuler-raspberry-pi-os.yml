@@ -1,0 +1,45 @@
+---
+# Rapproche la machine Debian 13 du labo de Raspberry Pi OS Lite.
+#
+# Les deux systèmes partagent la même base Debian. La différence qui compte
+# ici est le réseau : Raspberry Pi OS le confie à NetworkManager.
+# Ce playbook ne concerne que le labo : ne pas le lancer sur le vrai Pi.
+- name: "🍓 Simuler Raspberry Pi OS Lite"
+  hosts: pihole
+  become: true
+
+  tasks:
+    - name: "📁 Créer le dossier de configuration de NetworkManager"
+      ansible.builtin.file:
+        path: /etc/NetworkManager/conf.d
+        state: directory
+        mode: "0755"
+
+    # À écrire avant l'installation : NetworkManager ne doit toucher ni à la
+    # carte NAT utilisée par Vagrant, ni au DNS de la machine.
+    - name: "🛡️ Protéger la connexion de Vagrant"
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/conf.d/10-labo.conf
+        content: |
+          # Géré par Ansible.
+          [main]
+          dns=none
+          no-auto-default=*
+
+          [keyfile]
+          unmanaged-devices=interface-name:{{ ansible_facts['default_ipv4']['interface'] }}
+        mode: "0644"
+
+    - name: "📦 Installer NetworkManager"
+      ansible.builtin.apt:
+        name: network-manager
+        state: present
+        install_recommends: false
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: "🚀 Activer NetworkManager"
+      ansible.builtin.systemd_service:
+        name: NetworkManager
+        enabled: true
+        state: started
