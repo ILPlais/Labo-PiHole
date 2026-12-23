@@ -52,22 +52,19 @@ Le premier lancement construit l'image. Elles n'ont pas d'autre accès au résea
 
 - **ISO** : le script utilise le plus récent `lineage-pc-combined-*.iso` du dossier Téléchargements, avec son
   fichier `.sha256`. Sinon, il le télécharge. Prévois environ 20 Go de disque libre pendant la construction.
-- **Premier démarrage** : termine la configuration initiale, puis accepte le débogage en cochant « Toujours autoriser ».
+- **ADB** : l'image contient la clé publique de ton ordinateur (`~/.android/adbkey`), donc Android ne demande rien.
 - **Vagrant attend sans fin** : n'utilise pas Ctrl+C au premier démarrage, car Vagrant supprimerait la machine.
   Dans un autre terminal, lance `vagrant reload pihole --provision-with ansible`, puis redémarre Android.
 - **Souris** : clique dans la fenêtre pour la capturer, et appuie sur Ctrl droit pour la libérer.
 - **Écran noir** : au démarrage, choisis « CapivaOS (sans acceleration graphique) ».
-- **Nouvelle version** : `vagrant destroy --force capiva`, `vagrant box remove labo/capivaos-android-17`,
-  `rm ~/.cache/labo-pihole/capivaos-android-17.box`, puis `vagrant up capiva`.
+- **Nouvelle version** : `bash scripts/supprimer-android.sh capiva`, puis `vagrant up capiva`.
 
 ### Android-x86 : écran noir
 
 Reconstruis l'image sans accélération graphique :
 
 ```bash
-vagrant destroy --force android
-vagrant box remove labo/android-x86-9.0-r2
-rm ~/.cache/labo-pihole/android-x86-9.0-r2.box
+bash scripts/supprimer-android.sh android
 LABO_ANDROID_NOYAU="nomodeset" vagrant up android
 ```
 

@@ -157,6 +157,31 @@ extraire() {
 }
 
 #######################################
+# Autorise d'avance cet ordinateur à piloter CapivaOS avec ADB.
+#
+# Android accepte sans rien demander les clés du fichier /adb_keys. Il est
+# ajouté par un module : CapivaOS superpose au système, sans le modifier, les
+# images du dossier « addons ».
+# Globals:
+#   travail
+#######################################
+autoriser_adb() {
+	local cle="${HOME}/.android/adbkey"
+	local module="${travail}/module"
+	local addons="${travail}/systeme/lineage/addons"
+	mkdir --parents "${module}" "${addons}" "$(dirname "${cle}")"
+
+	echo "🔑 Autorisation d'ADB pour cet ordinateur..."
+	[[ -s "${cle}" ]] || adb keygen "${cle}" > /dev/null 2>&1
+	adb pubkey "${cle}" > "${module}/adb_keys" 2> /dev/null \
+		|| echec "Clé d'ADB illisible : ${cle}"
+	chmod 644 "${module}/adb_keys"
+
+	mke2fs -q -F -t ext4 -L labo-adb -O '^has_journal' -E root_owner=0:0 \
+		-d "${module}" "${addons}/labo-adb.img" 4M
+}
+
+#######################################
 # Crée la partition du système et y copie les fichiers.
 #
 # mke2fs 1.47.3 (Fedora 44) échoue s'il copie lui-même un fichier de plus de
@@ -249,12 +274,13 @@ creer_machine() {
 
 main() {
 	(( $# == 1 )) || echec "Usage : creer-box-capiva.sh FICHIER_BOX"
-	verifier_outils VBoxManage xorriso curl sha256sum tar sgdisk mkfs.fat mcopy mke2fs
+	verifier_outils VBoxManage xorriso curl sha256sum tar sgdisk mkfs.fat mcopy mke2fs adb
 	preparer_travail
 
 	choisir_iso
 	verifier_iso
 	extraire
+	autoriser_adb
 	assembler_disque
 	creer_machine
 	exporter "$1"

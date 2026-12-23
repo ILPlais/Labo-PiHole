@@ -141,6 +141,7 @@ module LaboAndroid
 			@autorisation_demandee = false
 			@aide_affichee = false
 			@debut = nil
+			@echecs = 0
 		end
 
 		# Returns:
@@ -148,24 +149,28 @@ module LaboAndroid
 		def ready?
 			@debut ||= Time.now
 			lancer_serveur
-			adb("connect", @adresse)
-			resultat = adb("-s", @adresse, "shell", "getprop sys.boot_completed")
-			return true if resultat&.stdout.to_s.strip == "1"
+			etat = etat_connexion
 
-			# Android attend un accord à l'écran : garder la connexion ouverte,
-			# sinon la demande disparaîtrait.
-			# « still authorizing » et « still connecting » précèdent cette demande.
-			erreur = resultat&.stderr.to_s.strip
-			if erreur.match?(/unauthorized|still/)
-				demander_autorisation if erreur.include?("unauthorized")
-				sleep 3
-				return false
+			case etat
+			when "device"
+				resultat = adb("-s", @adresse, "shell", "getprop sys.boot_completed")
+				return true if resultat&.stdout.to_s.strip == "1"
+			when "unauthorized"
+				# Surtout ne pas se reconnecter : la demande affichée par Android ne
+				# vaut que pour la connexion en cours.
+				demander_autorisation
+			when "offline"
+				# Android peut mettre un moment à répondre, par exemple au démarrage.
+				@echecs += 1
+				if @echecs >= 5
+					adb("disconnect", @adresse)
+					@echecs = 0
+				end
+			when nil
+				adb("connect", @adresse)
 			end
 
-			aider(erreur)
-
-			# Une connexion ouverte trop tôt peut rester inutilisable.
-			adb("disconnect", @adresse)
+			aider(etat) unless etat == "unauthorized"
 			sleep 2
 			false
 		end
@@ -205,22 +210,29 @@ module LaboAndroid
 			return if @autorisation_demandee
 
 			@machine.ui.warn(
-				"👆 Dans la fenêtre d'Android : termine la configuration initiale, puis coche " \
-				"« Toujours autoriser » et accepte le débogage."
+				"👆 Dans la fenêtre d'Android : coche « Toujours autoriser », puis accepte le débogage."
 			)
 			@autorisation_demandee = true
+		end
+
+		# Returns:
+		#   L'état de la connexion selon ADB (« device », « offline »,
+		#   « unauthorized »...), ou nil si elle n'existe pas.
+		def etat_connexion
+			ligne = adb("devices")&.stdout.to_s.lines.find { |texte| texte.start_with?("#{@adresse}\t") }
+			ligne&.split("\t", 2)&.last&.strip
 		end
 
 		# Explique, une seule fois, pourquoi l'attente se prolonge.
 		#
 		# Args:
-		#   erreur: Dernier message d'ADB.
-		def aider(erreur)
+		#   etat: État de la connexion selon ADB, ou nil.
+		def aider(etat)
 			return if @aide_affichee || Time.now - @debut < PATIENCE
 
 			@machine.ui.warn(
-				"⏳ Android ne répond pas encore à ADB (#{erreur.empty? ? "démarrage en cours" : erreur}). " \
-				"Dans sa fenêtre, termine la configuration initiale et vérifie qu'il a accès à Internet. " \
+				"⏳ Android n'a pas encore fini de démarrer (état d'ADB : #{etat || "non connecté"}). " \
+				"Vérifie dans sa fenêtre qu'il a accès à Internet. " \
 				"N'utilise pas Ctrl+C au premier démarrage : Vagrant supprimerait la machine."
 			)
 			@aide_affichee = true
