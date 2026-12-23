@@ -2,7 +2,8 @@
 
 ```
 Internet ── (NAT) ── pihole 192.168.50.254 ── réseau interne ── client Windows LTSC (192.168.50.100 à 200)
-                     passerelle, DHCP, DNS         └────── android (192.168.50.50)
+                     passerelle, DHCP, DNS         ├────── android (192.168.50.50)
+                                                   └────── capiva  (192.168.50.51)
 ```
 
 ## Préparer Fedora (une seule fois)
@@ -31,19 +32,35 @@ Prévois environ 5 Go de RAM libre et 40 Go de disque.
 | Interface web : <http://127.0.0.1:8081/admin> | mot de passe `labo-pihole` |
 | Windows | `vagrant` / `vagrant` |
 
-## Machine Android (facultative)
+## Machines Android (facultatives)
+
+| Machine | Système | Adresse | RAM | Port ADB |
+|---|---|---|---|---|
+| `android` | Android-x86 9.0-r2 | `192.168.50.50` | 3 Go | `15555` |
+| `capiva` | CapivaOS (Android 17), expérimental | `192.168.50.51` | 4 Go | `15556` |
 
 ```bash
-bash scripts/preparer-fedora.sh                      # Installe ADB et xorriso
+bash scripts/preparer-fedora.sh                      # Installe les outils
 vagrant reload pihole --provision-with ansible       # Une seule fois, si le labo existait déjà
-vagrant up android
-bash scripts/tester-android.sh
+vagrant up capiva                                    # Ou : vagrant up android
+bash scripts/tester-android.sh capiva                # Ou : android
 ```
 
-Le premier lancement télécharge Android-x86 9.0-r2 (environ 1 Go) et construit son image.
-Android reçoit l'adresse `192.168.50.50` et n'a pas d'autre accès au réseau que Pi-hole.
+Le premier lancement construit l'image. Elles n'ont pas d'autre accès au réseau que Pi-hole.
 
-En cas d'écran noir, reconstruis l'image sans accélération graphique :
+### CapivaOS
+
+- **ISO** : le script utilise le plus récent `lineage-pc-combined-*.iso` du dossier Téléchargements, avec son
+  fichier `.sha256`. Sinon, il le télécharge. Prévois environ 20 Go de disque libre pendant la construction.
+- **Premier démarrage** : termine la configuration initiale, puis accepte le débogage en cochant « Toujours autoriser ».
+- **Souris** : clique dans la fenêtre pour la capturer, et appuie sur Ctrl droit pour la libérer.
+- **Écran noir** : au démarrage, choisis « CapivaOS (sans acceleration graphique) ».
+- **Nouvelle version** : `vagrant destroy --force capiva`, `vagrant box remove labo/capivaos-android-17`,
+  `rm ~/.cache/labo-pihole/capivaos-android-17.box`, puis `vagrant up capiva`.
+
+### Android-x86 : écran noir
+
+Reconstruis l'image sans accélération graphique :
 
 ```bash
 vagrant destroy --force android

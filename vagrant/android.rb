@@ -1,4 +1,4 @@
-# Permet à Vagrant de piloter une machine Android.
+# Permet à Vagrant de piloter les machines Android.
 #
 # Vagrant pilote ses machines par SSH ou WinRM, absents d'Android. Ce fichier
 # lui apprend à utiliser ADB, l'outil de débogage d'Android, pour savoir quand
@@ -11,19 +11,43 @@ require "vagrant/util/env"
 require "vagrant/util/subprocess"
 
 module LaboAndroid
-	# Adresse d'Android vue depuis Fedora. Le port 5555 habituel est évité : ADB
-	# y chercherait aussi un émulateur, et la machine apparaîtrait deux fois.
-	PORT_ADB_HOTE = 15555
-	ADRESSE_ADB = "127.0.0.1:#{PORT_ADB_HOTE}"
+	# Une machine Android du labo.
+	#
+	# Attributes:
+	#   titre: Nom affiché.
+	#   box: Nom de l'image Vagrant.
+	#   fichier: Fichier de l'image, avant son ajout à Vagrant.
+	#   script: Script qui construit l'image.
+	#   port: Port d'ADB sur Fedora.
+	Modele = Struct.new(:titre, :box, :fichier, :script, :port, keyword_init: true) do
+		# Returns:
+		#   L'adresse d'ADB vue depuis Fedora.
+		def adresse
+			"127.0.0.1:#{port}"
+		end
+	end
 
-	# Image Vagrant, construite par scripts/creer-box-android.sh.
-	NOM_BOX = "labo/android-x86-9.0-r2"
-	FICHIER_BOX = File.join(
-		ENV.fetch("XDG_CACHE_HOME", File.join(Dir.home, ".cache")),
-		"labo-pihole",
-		"android-x86-9.0-r2.box"
-	)
-	SCRIPT_BOX = File.expand_path("../scripts/creer-box-android.sh", __dir__)
+	CACHE = File.join(ENV.fetch("XDG_CACHE_HOME", File.join(Dir.home, ".cache")), "labo-pihole")
+	SCRIPTS = File.expand_path("../scripts", __dir__)
+
+	# Le port 5555 habituel est évité : ADB y chercherait aussi un émulateur, et
+	# la machine apparaîtrait deux fois.
+	MODELES = {
+		android: Modele.new(
+			titre: "Android-x86 9",
+			box: "labo/android-x86-9.0-r2",
+			fichier: File.join(CACHE, "android-x86-9.0-r2.box"),
+			script: File.join(SCRIPTS, "creer-box-android.sh"),
+			port: 15555
+		),
+		capiva: Modele.new(
+			titre: "CapivaOS (Android 17)",
+			box: "labo/capivaos-android-17",
+			fichier: File.join(CACHE, "capivaos-android-17.box"),
+			script: File.join(SCRIPTS, "creer-box-capiva.sh"),
+			port: 15556
+		)
+	}.freeze
 
 	# Erreur affichée telle quelle par Vagrant.
 	class Erreur < Vagrant::Errors::VagrantError
@@ -41,7 +65,7 @@ module LaboAndroid
 		end
 	end
 
-	# Vérifie que tout est prêt avant de démarrer Android.
+	# Vérifie que tout est prêt avant de démarrer une machine Android.
 	#
 	# Construit l'image Vagrant si elle n'existe pas encore.
 	#
@@ -60,11 +84,12 @@ module LaboAndroid
 			raise Erreur, "❌ Android a besoin de Pi-hole. Lance d'abord : vagrant up pihole"
 		end
 
-		return if machine.box || File.file?(FICHIER_BOX)
+		modele = MODELES.fetch(machine.name)
+		return if machine.box || File.file?(modele.fichier)
 
-		machine.ui.info("📱 Première utilisation : construction de l'image Android.")
+		machine.ui.info("📱 Première utilisation : construction de l'image de #{modele.titre}.")
 		reussi = Vagrant::Util::Env.with_clean_env do
-			system("bash", SCRIPT_BOX, FICHIER_BOX)
+			system("bash", modele.script, modele.fichier)
 		end
 		raise Erreur, "❌ L'image Android n'a pas pu être construite." unless reussi
 	end
@@ -78,19 +103,29 @@ module LaboAndroid
 		#   machine: Machine Vagrant d'Android.
 		def initialize(machine)
 			@machine = machine
+			@adresse = MODELES.fetch(machine.name).adresse
 			@serveur_lance = false
+			@autorisation_demandee = false
 		end
 
 		# Returns:
 		#   true si Android a fini de démarrer.
 		def ready?
 			lancer_serveur
-			adb("connect", ADRESSE_ADB)
-			resultat = adb("-s", ADRESSE_ADB, "shell", "getprop sys.boot_completed")
+			adb("connect", @adresse)
+			resultat = adb("-s", @adresse, "shell", "getprop sys.boot_completed")
 			return true if resultat&.stdout.to_s.strip == "1"
 
+			# Android attend un accord à l'écran : garder la connexion ouverte,
+			# sinon la demande disparaîtrait.
+			if resultat&.stderr.to_s.include?("unauthorized")
+				demander_autorisation
+				sleep 3
+				return false
+			end
+
 			# Une connexion ouverte trop tôt peut rester inutilisable.
-			adb("disconnect", ADRESSE_ADB)
+			adb("disconnect", @adresse)
 			sleep 2
 			false
 		end
@@ -104,7 +139,7 @@ module LaboAndroid
 		# Returns:
 		#   Le code de sortie de la commande.
 		def execute(commande, options = nil)
-			resultat = adb("-s", ADRESSE_ADB, "shell", commande)
+			resultat = adb("-s", @adresse, "shell", commande)
 			code = resultat ? resultat.exit_code : 1
 			if resultat && block_given?
 				yield(:stdout, resultat.stdout)
@@ -124,6 +159,17 @@ module LaboAndroid
 		end
 
 		private
+
+		# Explique, une seule fois, comment autoriser ADB.
+		def demander_autorisation
+			return if @autorisation_demandee
+
+			@machine.ui.warn(
+				"👆 Dans la fenêtre d'Android : termine la configuration initiale, puis coche " \
+				"« Toujours autoriser » et accepte le débogage."
+			)
+			@autorisation_demandee = true
+		end
 
 		# Lance le serveur ADB à part : il reste actif après la commande.
 		def lancer_serveur

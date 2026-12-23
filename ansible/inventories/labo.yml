@@ -13,14 +13,26 @@ all:
       pihole_dhcp_debut: "192.168.50.100"
       pihole_dhcp_fin: "192.168.50.200"
 
-      # Machine Android : adresse fixe, pour lui transmettre le port d'ADB.
-      android_ip: "192.168.50.50"
-      android_mac: "08:00:27:A0:D0:1D"
+      # Machines Android : adresse fixe, pour leur transmettre le port d'ADB.
+      # « port » est le port ouvert sur la machine Pi-hole.
+      machines_android:
+        - nom: "android"
+          ip: "192.168.50.50"
+          mac: "08:00:27:A0:D0:1D"
+          port: 5555
+          memoire: 3072
+          processeurs: 2
+        - nom: "capiva"
+          ip: "192.168.50.51"
+          mac: "08:00:27:A0:D0:1E"
+          port: 5556
+          memoire: 4096
+          processeurs: 4
 
-      # Réglages de Pi-hole propres au labo.
+      # Réglages de Pi-hole propres au labo : « adresse MAC,adresse IP,nom ».
       pihole_reglages_supplementaires:
         - cle: "dhcp.hosts"
-          valeur: ["{{ android_mac }},{{ android_ip }},android"]
-
-      # Mot de passe de l'interface web, pour le labo uniquement.
-      pihole_mot_de_passe: "labo-pihole"
+          valeur: >-
+            {{ machines_android | map(attribute='mac')
+            | zip(machines_android | map(attribute='ip'), machines_android | map(attribute='nom'))
+            | map('join', ',') | list }}

@@ -1,31 +1,33 @@
 # -*- mode: ruby -*-
 # vi: set ft=ruby noexpandtab :
 #
-# Labo Pi-hole : machines VirtualBox sur un réseau isolé.
+# Labo Pi-hole : machines VirtualBox sur un réseau isolé.
 #
 #	Internet --- [NAT] pihole [réseau interne] --- client (Windows LTSC)
-#	                                            \-- android (facultative)
+#	                                            \-- android, capiva (facultatives)
 #
-# - pihole : Debian 13 configurée comme Raspberry Pi OS Lite, dimensionnée comme
+# - pihole : Debian 13 configurée comme Raspberry Pi OS Lite, dimensionnée comme
 #   un Pi Zero 2 W. Passerelle, DHCP, DNS.
-# - client : Windows 10 LTSC, en français et en BÉPO. Tout son trafic passe par pihole.
-# - android : Android-x86 9, à démarrer avec « vagrant up android ».
+# - client : Windows 10 LTSC, en français et en BÉPO. Tout son trafic passe par pihole.
+# - android : Android-x86 9, à démarrer avec « vagrant up android ».
+# - capiva : CapivaOS (Android 17), à démarrer avec « vagrant up capiva ».
 #
-# Hôte prévu : Fedora (voir scripts/preparer-fedora.sh).
+# Hôte prévu : Fedora (voir scripts/preparer-fedora.sh).
 
 require "yaml"
 require_relative "vagrant/emojis_winrm"
 require_relative "vagrant/android"
 
-# Les adresses sont définies une seule fois : dans l'inventaire Ansible.
+# Les adresses sont définies une seule fois : dans l'inventaire Ansible.
 INVENTAIRE = YAML.load_file(File.join(__dir__, "ansible", "inventories", "labo.yml"))
 VARIABLES_PIHOLE = INVENTAIRE["all"]["hosts"]["pihole"]
 IP_PIHOLE = VARIABLES_PIHOLE["pihole_ip"]
+MACHINES_ANDROID = VARIABLES_PIHOLE["machines_android"]
 
-# VirtualBox est imposé : l'image Windows LTSC n'existe pas pour libvirt/KVM.
+# VirtualBox est imposé : l'image Windows LTSC n'existe pas pour libvirt/KVM.
 ENV["VAGRANT_DEFAULT_PROVIDER"] = "virtualbox"
 
-# Réseau interne VirtualBox : invisible depuis l'hôte et depuis la box.
+# Réseau interne VirtualBox : invisible depuis l'hôte et depuis la box.
 # Le DHCP de Pi-hole ne peut donc pas perturber le vrai réseau.
 RESEAU_INTERNE = "labo-pihole"
 
@@ -43,7 +45,7 @@ GROUPE_VIRTUALBOX = "/Tests/RaspberryPi/Pi-Hole"
 
 # Range le master d'une machine dans le groupe de VirtualBox.
 #
-# Ne fait rien si la machine est allumée : elle utilise le disque du master, que
+# Ne fait rien si la machine est allumée : elle utilise le disque du master, que
 # VirtualBox déplace en même temps. Un échec n'est pas bloquant.
 #
 # Args:
@@ -66,7 +68,7 @@ def ranger_master(machine)
 	virtualbox.execute_command(["modifyvm", master, "--groups", GROUPE_VIRTUALBOX])
 	machine.ui.success("📁 Master rangé dans le groupe #{GROUPE_VIRTUALBOX}.")
 rescue Vagrant::Errors::VagrantError => erreur
-	machine.ui.warn("⚠️ Master non déplacé : #{erreur.message}")
+	machine.ui.warn("⚠️ Master non déplacé : #{erreur.message}")
 end
 
 Vagrant.configure("2") do |config|
@@ -96,27 +98,30 @@ Vagrant.configure("2") do |config|
 		pihole.vm.hostname = "pihole"
 
 		# La carte n°1 (NAT, côté Internet) est ajoutée par Vagrant.
-		# Carte n°2 : côté réseau local filtré. Son adresse est fixée par Ansible
+		# Carte n°2 : côté réseau local filtré. Son adresse est fixée par Ansible
 		# avec NetworkManager, exactement comme sur le vrai Pi.
 		pihole.vm.network "private_network",
 			ip: IP_PIHOLE,
 			virtualbox__intnet: RESEAU_INTERNE,
 			auto_config: false
 
-		# Interface Web, accessible uniquement depuis l'hôte.
+		# Interface web, accessible uniquement depuis l'hôte.
 		pihole.vm.network "forwarded_port",
 			guest: 80,
 			host: PORT_WEB_HOTE,
 			host_ip: "127.0.0.1",
 			auto_correct: true
 
-		# Pilotage d'Android, que Pi-hole transmet à la bonne machine.
-		pihole.vm.network "forwarded_port",
-			guest: 5555,
-			host: LaboAndroid::PORT_ADB_HOTE,
-			host_ip: "127.0.0.1"
+		# Pilotage des machines Android, que Pi-hole transmet à la bonne machine.
+		MACHINES_ANDROID.each do |android|
+			pihole.vm.network "forwarded_port",
+				id: "adb-#{android["nom"]}",
+				guest: android["port"],
+				host: LaboAndroid::MODELES.fetch(android["nom"].to_sym).port,
+				host_ip: "127.0.0.1"
+		end
 
-		# Ansible passe par SSH : le partage de dossiers est inutile.
+		# Ansible passe par SSH : le partage de dossiers est inutile.
 		pihole.vm.synced_folder ".", "/vagrant", disabled: true
 
 		pihole.vm.provider "virtualbox" do |vb|
@@ -144,13 +149,13 @@ Vagrant.configure("2") do |config|
 		SHELL
 
 		# Ansible s'exécute sur Fedora et pilote la machine par SSH.
-		# Étape propre au labo : imiter Raspberry Pi OS Lite.
+		# Étape propre au labo : imiter Raspberry Pi OS Lite.
 		pihole.vm.provision "raspberry-pi-os", type: "ansible" do |ansible|
 			ansible.compatibility_mode = "2.0"
 			ansible.playbook = "ansible/simuler-raspberry-pi-os.yml"
 		end
 
-		# Étape commune au labo et au vrai Pi : installer Pi-hole.
+		# Étape commune au labo et au vrai Pi : installer Pi-hole.
 		pihole.vm.provision "ansible", type: "ansible" do |ansible|
 			ansible.compatibility_mode = "2.0"
 			ansible.playbook = "ansible/playbook.yml"
@@ -176,7 +181,7 @@ Vagrant.configure("2") do |config|
 		# Le partage de dossiers est inutile ici.
 		client.vm.synced_folder ".", "/vagrant", disabled: true
 
-		# Carte n°2 : adresse attribuée par le DHCP de Pi-hole.
+		# Carte n°2 : adresse attribuée par le DHCP de Pi-hole.
 		client.vm.network "private_network",
 			type: "dhcp",
 			virtualbox__intnet: RESEAU_INTERNE,
@@ -195,13 +200,13 @@ Vagrant.configure("2") do |config|
 			path: "scripts/Configurer-Client.ps1",
 			args: "-Passerelle #{IP_PIHOLE}"
 
-		# Après le réseau : le module de langue est téléchargé.
+		# Après le réseau : le module de langue est téléchargé.
 		client.vm.provision "francais",
 			type: "shell",
 			path: "scripts/Franciser-Client.ps1",
 			reboot: true
 
-		# Lancé à la demande :
+		# Lancé à la demande :
 		#	vagrant provision client --provision-with test
 		client.vm.provision "test",
 			type: "shell",
@@ -210,63 +215,68 @@ Vagrant.configure("2") do |config|
 			args: "-Passerelle #{IP_PIHOLE}"
 
 		client.vm.post_up_message = <<~MESSAGE
-			🎉 Labo prêt !
+			🎉 Labo prêt !
 			🥧 Pi-hole : http://127.0.0.1:#{PORT_WEB_HOTE}/admin
 			🧪 Tests   : vagrant provision client --provision-with test
 		MESSAGE
 	end
 
 	# ------------------------------------------------------------------
-	# 📱 Machine cliente Android (facultative : « vagrant up android »)
+	# 📱 Machines Android (facultatives : « vagrant up android » ou « capiva »)
 	# ------------------------------------------------------------------
-	config.vm.define "android", autostart: false do |android|
-		android.vm.box = LaboAndroid::NOM_BOX
-		android.vm.box_url = LaboAndroid::FICHIER_BOX
+	MACHINES_ANDROID.each do |variables|
+		nom = variables["nom"]
+		modele = LaboAndroid::MODELES.fetch(nom.to_sym)
 
-		android.vm.guest = :android
-		android.vm.communicator = "android"
-		android.vm.boot_timeout = 900
+		config.vm.define nom, autostart: false do |android|
+			android.vm.box = modele.box
+			android.vm.box_url = modele.fichier
 
-		# Ni SSH, ni partage de dossiers dans Android.
-		android.vm.network "forwarded_port", id: "ssh", guest: 22, host: 2222, disabled: true
-		android.vm.synced_folder ".", "/vagrant", disabled: true
+			android.vm.guest = :android
+			android.vm.communicator = "android"
+			android.vm.boot_timeout = 1800
 
-		# Une seule carte, à la place de la carte NAT : Android ne choisit pas de
-		# façon fiable entre deux cartes et pourrait contourner Pi-hole.
-		android.vm.network "private_network",
-			type: "dhcp",
-			adapter: 1,
-			mac: VARIABLES_PIHOLE["android_mac"].delete(":"),
-			virtualbox__intnet: RESEAU_INTERNE,
-			auto_config: false
+			# Ni SSH, ni partage de dossiers dans Android.
+			android.vm.network "forwarded_port", id: "ssh", guest: 22, host: 2222, disabled: true
+			android.vm.synced_folder ".", "/vagrant", disabled: true
 
-		android.vm.provider "virtualbox" do |vb|
-			vb.name = "labo-pihole-android"
-			vb.gui = true
-			vb.memory = 3072
-			vb.cpus = 2
-			vb.linked_clone = true
-			vb.check_guest_additions = false
-		end
+			# Une seule carte, à la place de la carte NAT : Android ne choisit pas
+			# de façon fiable entre deux cartes et pourrait contourner Pi-hole.
+			android.vm.network "private_network",
+				type: "dhcp",
+				adapter: 1,
+				mac: variables["mac"].delete(":"),
+				virtualbox__intnet: RESEAU_INTERNE,
+				auto_config: false
 
-		# Construit l'image au premier lancement.
-		android.trigger.before :up do |declencheur|
-			declencheur.name = "📱 Préparation d'Android"
-			declencheur.ruby { |_env, machine| LaboAndroid.preparer(machine) }
-		end
-
-		# Garde l'écran allumé.
-		android.trigger.after [:up, :reload] do |declencheur|
-			declencheur.name = "📱 Réglages d'Android"
-			declencheur.ruby do |_env, machine|
-				machine.communicate.execute("svc power stayon true", error_check: false)
+			android.vm.provider "virtualbox" do |vb|
+				vb.name = "labo-pihole-#{nom}"
+				vb.gui = true
+				vb.memory = variables["memoire"]
+				vb.cpus = variables["processeurs"]
+				vb.linked_clone = true
+				vb.check_guest_additions = false
 			end
-		end
 
-		android.vm.post_up_message = <<~MESSAGE
-			🎉 Android est prêt !
-			🧪 Tests           : bash scripts/tester-android.sh
-			📦 Installer un APK : adb -s #{LaboAndroid::ADRESSE_ADB} install application.apk
-		MESSAGE
+			# Construit l'image au premier lancement.
+			android.trigger.before :up do |declencheur|
+				declencheur.name = "📱 Préparation d'Android"
+				declencheur.ruby { |_env, machine| LaboAndroid.preparer(machine) }
+			end
+
+			# Garde l'écran allumé.
+			android.trigger.after [:up, :reload] do |declencheur|
+				declencheur.name = "📱 Réglages d'Android"
+				declencheur.ruby do |_env, machine|
+					machine.communicate.execute("svc power stayon true", error_check: false)
+				end
+			end
+
+			android.vm.post_up_message = <<~MESSAGE
+				🎉 #{modele.titre} est prêt !
+				🧪 Tests            : bash scripts/tester-android.sh #{nom}
+				📦 Installer un APK : adb -s #{modele.adresse} install application.apk
+			MESSAGE
+		end
 	end
 end

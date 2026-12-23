@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
 #
-# Vérifie, depuis Fedora, que Pi-hole filtre bien la machine Android.
+# Vérifie, depuis Fedora, que Pi-hole filtre bien une machine Android.
 # Le code de sortie vaut 1 si au moins un test échoue.
 #
 # Usage:
-#   tester-android.sh [DOMAINE_BLOQUE] [DOMAINE_AUTORISE]
+#   tester-android.sh [android|capiva] [DOMAINE_BLOQUE] [DOMAINE_AUTORISE]
 
 set -o nounset -o pipefail
 
-readonly ADRESSE_ADB=127.0.0.1:15555
+readonly MACHINE="${1:-android}"
+case "${MACHINE}" in
+	android) readonly ADRESSE_ADB=127.0.0.1:15555 ;;
+	capiva) readonly ADRESSE_ADB=127.0.0.1:15556 ;;
+	*)
+		echo "❌ Machine inconnue : ${MACHINE} (android ou capiva)." >&2
+		exit 1
+		;;
+esac
 readonly PASSERELLE=192.168.50.254
-readonly DOMAINE_BLOQUE="${1:-ad.doubleclick.net}"
-readonly DOMAINE_AUTORISE="${2:-www.debian.org}"
+readonly DOMAINE_BLOQUE="${2:-ad.doubleclick.net}"
+readonly DOMAINE_AUTORISE="${3:-www.debian.org}"
 
 echecs=0
 
@@ -61,7 +69,7 @@ verifier() {
 
 adb connect "${ADRESSE_ADB}" > /dev/null
 if [[ "$(android 'getprop sys.boot_completed')" != "1" ]]; then
-	echo "❌ Android ne répond pas. Lance d'abord : vagrant up android" >&2
+	echo "❌ Android ne répond pas. Lance d'abord : vagrant up ${MACHINE}" >&2
 	exit 1
 fi
 

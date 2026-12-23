@@ -185,13 +185,19 @@ installer_ansible() {
 }
 
 #######################################
-# Installe les outils de la machine Android : ADB et xorriso.
+# Installe les outils des machines Android : ADB, xorriso, et ceux qui servent
+# à préparer le disque de CapivaOS.
 #######################################
 installer_outils_android() {
-	if ! command -v adb > /dev/null || ! command -v xorriso > /dev/null; then
-		echo "📦 Installation des outils pour Android..."
-		sudo dnf install --assumeyes android-tools xorriso
-	fi
+	local outil
+	for outil in adb xorriso sgdisk mkfs.fat mcopy mke2fs; do
+		if ! command -v "${outil}" > /dev/null; then
+			echo "📦 Installation des outils pour Android..."
+			sudo dnf install --assumeyes \
+				android-tools xorriso gdisk dosfstools mtools e2fsprogs
+			break
+		fi
+	done
 	echo "✅ Les outils pour Android sont installés."
 }
 
