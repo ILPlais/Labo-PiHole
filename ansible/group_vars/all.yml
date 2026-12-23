@@ -16,6 +16,9 @@ pihole_dhcp_bail: "1h"
 
 pihole_installateur: "https://install.pi-hole.net"
 
+# Réglages ajoutés par un inventaire (voir inventories/labo.yml).
+pihole_reglages_supplementaires: []
+
 # Réglages appliqués avec « pihole-FTL --config ».
 # dhcp.active reste en dernier : la plage doit être définie avant.
 pihole_reglages:

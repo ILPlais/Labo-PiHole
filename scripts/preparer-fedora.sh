@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Prépare Fedora pour le labo Pi-hole : VirtualBox, Vagrant et Ansible.
+# Prépare Fedora pour le labo Pi-hole : VirtualBox, Vagrant, Ansible
+# et les outils pour Android.
 # Peut être relancé sans risque.
 
 set -o errexit -o nounset -o pipefail
@@ -184,6 +185,17 @@ installer_ansible() {
 }
 
 #######################################
+# Installe les outils de la machine Android : ADB et xorriso.
+#######################################
+installer_outils_android() {
+	if ! command -v adb > /dev/null || ! command -v xorriso > /dev/null; then
+		echo "📦 Installation des outils pour Android..."
+		sudo dnf install --assumeyes android-tools xorriso
+	fi
+	echo "✅ Les outils pour Android sont installés."
+}
+
+#######################################
 # Charge VirtualBox, ou annonce le redémarrage nécessaire.
 # Globals:
 #   redemarrage
@@ -210,6 +222,7 @@ main() {
 	configurer_secure_boot
 	configurer_kvm
 	installer_ansible
+	installer_outils_android
 	installer_vagrant
 	terminer
 }

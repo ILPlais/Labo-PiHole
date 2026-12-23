@@ -39,6 +39,11 @@ table inet filtrage {
 		iifname $LAN meta l4proto { tcp, udp } th dport 853 reject
 
 		iifname $LAN oifname $WAN accept
+{% if android_ip is defined %}
+
+		# ADB : Vagrant pilote la machine Android à travers la passerelle.
+		iifname $WAN oifname $LAN ip daddr {{ android_ip }} tcp dport 5555 accept
+{% endif %}
 	}
 }
 
@@ -49,6 +54,11 @@ table ip nat {
 
 		iifname $LAN ip daddr != {{ pihole_ip }} udp dport 53 redirect
 		iifname $LAN ip daddr != {{ pihole_ip }} tcp dport 53 redirect
+{% if android_ip is defined %}
+
+		# ADB : port de la machine Pi-hole transmis à Android.
+		iifname $WAN tcp dport 5555 dnat to {{ android_ip }}
+{% endif %}
 	}
 
 	# Partage de la connexion Internet.

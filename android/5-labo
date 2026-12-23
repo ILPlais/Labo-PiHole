@@ -1,0 +1,97 @@
+# Complément du labo Pi-hole pour le démarrage d'Android-x86.
+#
+# Android-x86 exécute les fichiers du dossier « scripts » avant de démarrer :
+# - depuis l'ISO, ce fichier rend l'installation entièrement automatique ;
+# - depuis le disque, il applique les réglages du labo à chaque démarrage.
+#
+# Syntaxe limitée à celle de BusyBox. Messages en ASCII : la console de
+# l'installateur n'affiche ni accents ni emojis.
+
+# Envoie un message a la machine hote, par le port serie.
+#
+# Arguments:
+#   Message a envoyer.
+labo_dire()
+{
+	echo "$*" > /dev/ttyS0
+}
+
+# Termine l'installation et eteint la machine.
+#
+# Arguments:
+#   LABO_OK ou LABO_ECHEC.
+labo_terminer()
+{
+	sync
+	if [ "$1" != "LABO_OK" ]; then
+		tail -n 40 /tmp/log > /dev/ttyS0
+	fi
+	mountpoint -q /hd && umount /hd
+	labo_dire "$1"
+	sleep 2
+	poweroff -f
+	# Laisse a l'extinction le temps d'agir.
+	sleep 60
+}
+
+if [ -n "$INSTALL" ]; then
+	# L'installateur redemarre en cas de probleme : mieux vaut le signaler.
+	rebooting()
+	{
+		labo_terminer LABO_ECHEC
+	}
+
+	# Remplace l'installation interactive d'Android-x86.
+	do_install()
+	{
+		labo_dire LABO_DEBUT
+		booted_from=`basename $dev`
+		efi=
+		GRUB_OPTIONS="default=0\ntimeout=2\nsplashimage=/grub/android-x86.xpm.gz\n"
+
+		# Le pilote du disque se charge en arriere-plan.
+		essais=0
+		until [ -b /dev/sda ]; do
+			essais=$(($essais+1))
+			[ $essais -gt 60 ] && labo_terminer LABO_ECHEC
+			sleep 1
+		done
+
+		# Premier passage : partitionnement. Second passage : copie.
+		essais=0
+		until install_hd; do
+			essais=$(($essais+1))
+			[ $retval -eq 255 -o $essais -gt 5 ] && labo_terminer LABO_ECHEC
+		done
+
+		mkdir -p /hd/$asrc/scripts
+		cp /src/scripts/5-labo /hd/$asrc/scripts/
+		if [ -s /hd/grub/menu.lst -a -s /hd/$asrc/kernel -a -s /hd/$asrc/scripts/5-labo ]; then
+			labo_terminer LABO_OK
+		fi
+		labo_terminer LABO_ECHEC
+	}
+else
+	# Proprietes systeme, lues par Android au demarrage. Elles sont placees en
+	# tete : pour les proprietes « ro. », la premiere valeur l'emporte.
+	for labo_source in system/etc/prop.default prop.default default.prop; do
+		[ -s $labo_source ] && break
+	done
+	if [ -s $labo_source ]; then
+		{
+			echo "ro.product.locale=fr-FR"
+			echo "persist.sys.timezone=Europe/Paris"
+			echo "ro.setupwizard.mode=DISABLED"
+			# Pas de mise en veille : la machine virtuelle ne se reveillerait pas.
+			echo "sleep.state=none"
+			# ADB par le reseau, sans confirmation a l'ecran (labo uniquement).
+			echo "ro.adb.secure=0"
+			echo "service.adb.tcp.port=5555"
+			echo "persist.sys.usb.config=adb"
+			cat $labo_source
+		} > labo.prop
+		chmod 644 labo.prop
+		# Le systeme est en lecture seule : le fichier est masque, pas modifie.
+		mount --bind labo.prop $labo_source
+	fi
+fi

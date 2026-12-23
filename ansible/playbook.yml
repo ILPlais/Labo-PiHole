@@ -184,7 +184,7 @@
     - name: "🔎 Lire les réglages actuels"
       ansible.builtin.command:
         argv: ["pihole-FTL", "--config", "{{ item.cle }}"]
-      loop: "{{ pihole_reglages }}"
+      loop: "{{ pihole_reglages + pihole_reglages_supplementaires }}"
       loop_control:
         label: "{{ item.cle }}"
       register: pihole_reglages_actuels
