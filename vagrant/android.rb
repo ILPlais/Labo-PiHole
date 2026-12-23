@@ -7,6 +7,8 @@
 # Android n'est relié qu'au réseau du labo. ADB passe donc par la machine
 # Pi-hole, qui transmet le port (voir ansible/templates/nftables.conf.j2).
 
+require "socket"
+
 require "vagrant/util/env"
 require "vagrant/util/subprocess"
 
@@ -71,10 +73,11 @@ module LaboAndroid
 	#
 	# Args:
 	#   machine: Machine Vagrant d'Android.
+	#   relais: Port de la machine Pi-hole transmis à cette machine Android.
 	#
 	# Raises:
-	#   Erreur: S'il manque un outil, l'image ou la machine Pi-hole.
-	def self.preparer(machine)
+	#   Erreur: S'il manque un outil, l'image, ou si Pi-hole n'est pas prêt.
+	def self.preparer(machine, relais)
 		unless Vagrant::Util::Which.which("adb")
 			raise Erreur, "❌ ADB est introuvable. Lance : bash scripts/preparer-fedora.sh"
 		end
@@ -85,6 +88,11 @@ module LaboAndroid
 		end
 
 		modele = MODELES.fetch(machine.name)
+		unless port_ouvert?(modele.port) && relais_configure?(pihole, relais)
+			raise Erreur, "❌ Pi-hole ne connaît pas encore cette machine Android. " \
+				"Lance d'abord : vagrant reload pihole --provision-with ansible"
+		end
+
 		return if machine.box || File.file?(modele.fichier)
 
 		machine.ui.info("📱 Première utilisation : construction de l'image de #{modele.titre}.")
@@ -94,10 +102,35 @@ module LaboAndroid
 		raise Erreur, "❌ L'image Android n'a pas pu être construite." unless reussi
 	end
 
+	# Args:
+	#   port: Port de Fedora.
+	#
+	# Returns:
+	#   true si VirtualBox écoute sur ce port.
+	def self.port_ouvert?(port)
+		TCPSocket.new("127.0.0.1", port).close
+		true
+	rescue SystemCallError
+		false
+	end
+
+	# Args:
+	#   pihole: Machine Vagrant de Pi-hole.
+	#   relais: Port à transmettre à Android.
+	#
+	# Returns:
+	#   true si le pare-feu de Pi-hole transmet ce port.
+	def self.relais_configure?(pihole, relais)
+		pihole.communicate.test("sudo nft list ruleset | grep --quiet 'tcp dport #{relais} dnat'")
+	end
+
 	# Communique avec Android par ADB.
 	class Communicateur < Vagrant.plugin("2", :communicator)
 		# Durée maximale d'une commande ADB, en secondes.
 		DELAI = 20
+
+		# Attente avant d'afficher de l'aide, en secondes.
+		PATIENCE = 120
 
 		# Args:
 		#   machine: Machine Vagrant d'Android.
@@ -106,11 +139,14 @@ module LaboAndroid
 			@adresse = MODELES.fetch(machine.name).adresse
 			@serveur_lance = false
 			@autorisation_demandee = false
+			@aide_affichee = false
+			@debut = nil
 		end
 
 		# Returns:
 		#   true si Android a fini de démarrer.
 		def ready?
+			@debut ||= Time.now
 			lancer_serveur
 			adb("connect", @adresse)
 			resultat = adb("-s", @adresse, "shell", "getprop sys.boot_completed")
@@ -118,11 +154,15 @@ module LaboAndroid
 
 			# Android attend un accord à l'écran : garder la connexion ouverte,
 			# sinon la demande disparaîtrait.
-			if resultat&.stderr.to_s.include?("unauthorized")
-				demander_autorisation
+			# « still authorizing » et « still connecting » précèdent cette demande.
+			erreur = resultat&.stderr.to_s.strip
+			if erreur.match?(/unauthorized|still/)
+				demander_autorisation if erreur.include?("unauthorized")
 				sleep 3
 				return false
 			end
+
+			aider(erreur)
 
 			# Une connexion ouverte trop tôt peut rester inutilisable.
 			adb("disconnect", @adresse)
@@ -169,6 +209,21 @@ module LaboAndroid
 				"« Toujours autoriser » et accepte le débogage."
 			)
 			@autorisation_demandee = true
+		end
+
+		# Explique, une seule fois, pourquoi l'attente se prolonge.
+		#
+		# Args:
+		#   erreur: Dernier message d'ADB.
+		def aider(erreur)
+			return if @aide_affichee || Time.now - @debut < PATIENCE
+
+			@machine.ui.warn(
+				"⏳ Android ne répond pas encore à ADB (#{erreur.empty? ? "démarrage en cours" : erreur}). " \
+				"Dans sa fenêtre, termine la configuration initiale et vérifie qu'il a accès à Internet. " \
+				"N'utilise pas Ctrl+C au premier démarrage : Vagrant supprimerait la machine."
+			)
+			@aide_affichee = true
 		end
 
 		# Lance le serveur ADB à part : il reste actif après la commande.

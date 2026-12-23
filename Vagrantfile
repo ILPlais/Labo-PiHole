@@ -261,7 +261,7 @@ Vagrant.configure("2") do |config|
 			# Construit l'image au premier lancement.
 			android.trigger.before :up do |declencheur|
 				declencheur.name = "📱 Préparation d'Android"
-				declencheur.ruby { |_env, machine| LaboAndroid.preparer(machine) }
+				declencheur.ruby { |_env, machine| LaboAndroid.preparer(machine, variables["port"]) }
 			end
 
 			# Garde l'écran allumé.

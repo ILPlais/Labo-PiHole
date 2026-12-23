@@ -13,6 +13,9 @@ all:
       pihole_dhcp_debut: "192.168.50.100"
       pihole_dhcp_fin: "192.168.50.200"
 
+      # Mot de passe de l'interface web, pour le labo uniquement.
+      pihole_mot_de_passe: "labo-pihole"
+
       # Machines Android : adresse fixe, pour leur transmettre le port d'ADB.
       # « port » est le port ouvert sur la machine Pi-hole.
       machines_android:
